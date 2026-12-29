@@ -24,7 +24,12 @@
 
 #include <cstdio>
 #include <cstring>
+#include <sys/utsname.h>
 #include <time.h>
+
+#if defined(__APPLE__)
+#include <sys/sysctl.h>
+#endif
 
 #if defined(__linux__)
 #include <linux/perf_event.h>
@@ -40,14 +45,57 @@ using u32 = std::uint32_t;
 using u64 = std::uint64_t;
 
 // Monotonic nanoseconds. CLOCK_UPTIME_RAW does not step and is not adjusted.
+//
+// On Linux this is CLOCK_MONOTONIC, not CLOCK_MONOTONIC_RAW. The x86 vDSO only
+// learned MONOTONIC_RAW in kernel 5.3, so on anything older every read is a real
+// syscall: 540 ns per read on CentOS 7 (kernel 3.10, Xeon Gold 6148), against a
+// 246 ns schedule period. The open loop then falls behind from the first
+// operation and every percentile is the backlog, not the book. MONOTONIC is in
+// the vDSO on every kernel. It is slewed by NTP but never stepped, and a slew
+// is parts per million, far below the quantum of anything reported here.
 [[nodiscard]] inline u64 now_ns() noexcept {
 #if defined(__APPLE__)
     return ::clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 #else
     struct timespec ts {};
-    ::clock_gettime(CLOCK_MONOTONIC_RAW, &ts);
+    ::clock_gettime(CLOCK_MONOTONIC, &ts);
     return static_cast<u64>(ts.tv_sec) * 1'000'000'000ULL + static_cast<u64>(ts.tv_nsec);
 #endif
+}
+
+// The machine a number was measured on, read from the machine rather than
+// written into the source. It used to print "Apple M4, macOS" everywhere,
+// including on the Linux box it was meant to tell apart.
+[[nodiscard]] inline std::string machine_description() {
+    std::string cpu = "unknown cpu";
+#if defined(__APPLE__)
+    char buf[256] = {};
+    std::size_t len = sizeof buf;
+    if (::sysctlbyname("machdep.cpu.brand_string", buf, &len, nullptr, 0) == 0) {
+        cpu = buf;
+    }
+#elif defined(__linux__)
+    if (std::FILE* f = std::fopen("/proc/cpuinfo", "r")) {
+        char line[512];
+        while (std::fgets(line, sizeof line, f) != nullptr) {
+            if (std::strncmp(line, "model name", 10) == 0) {
+                if (const char* colon = std::strchr(line, ':')) {
+                    cpu = colon + 1 + (colon[1] == ' ' ? 1 : 0);
+                    while (!cpu.empty() && (cpu.back() == '\n' || cpu.back() == ' ')) {
+                        cpu.pop_back();
+                    }
+                }
+                break;
+            }
+        }
+        std::fclose(f);
+    }
+#endif
+    struct utsname u {};
+    const std::string os = ::uname(&u) == 0
+                               ? std::string(u.sysname) + " " + u.release + " " + u.machine
+                               : std::string("unknown os");
+    return cpu + ", " + os;
 }
 
 // Smallest non-zero difference between consecutive reads, over many samples.

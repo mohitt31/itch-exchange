@@ -226,7 +226,7 @@ int main(int argc, char** argv) {
     const u64    resolution = timer_resolution_ns();
     const double clock_cost = timer_call_cost_ns();
 
-    std::printf("machine          Apple M4, macOS, %s\n",
+    std::printf("machine          %s, %s\n", machine_description().c_str(),
 #if defined(NDEBUG)
                 "release"
 #else
@@ -353,6 +353,17 @@ int main(int argc, char** argv) {
     if (rate <= 0) {
         rate = 0.5 * slowest;
     }
+    // Every paced operation reads the clock at least twice: once to wait for
+    // its slot and once when it is done. A period shorter than about twice that
+    // cost cannot be kept, however fast the book is, and the loop backs up from
+    // the first operation. That is what a slow clock looked like on kernel 3.10
+    // (p50 of 724 ms for the empty loop), so refuse that rate rather than
+    // report the backlog as latency.
+    const double clock_bound_rate = 1e9 / (4.0 * clock_cost);
+    const bool   rate_clamped     = rate > clock_bound_rate;
+    if (rate_clamped) {
+        rate = clock_bound_rate;
+    }
 
     // All three must have produced the same book. A fast wrong answer is not a
     // result.
@@ -393,7 +404,13 @@ int main(int argc, char** argv) {
 
     std::printf("\nlatency per operation, open loop at %s ops/s, nanoseconds\n",
                 commas(static_cast<u64>(rate)).c_str());
-    std::printf("rate is 50%% of the slowest implementation's saturation, so none is backed up\n");
+    if (rate_clamped) {
+        std::printf("rate LOWERED to 1 / (4 x clock read cost): this clock costs %.0f ns a read,\n"
+                    "and a faster schedule backs the loop up regardless of the book\n",
+                    clock_cost);
+    } else {
+        std::printf("rate is 50%% of the slowest implementation's saturation, so none is backed up\n");
+    }
     std::printf("timer floor is %llu ns; a value at or below it is not a measurement\n\n",
                 static_cast<unsigned long long>(resolution));
     std::printf("%-12s %10s %10s %10s %10s %10s %10s\n", "", "p50", "p99", "p99.9",
