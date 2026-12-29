@@ -1176,6 +1176,55 @@ that legitimately does something, or it is just an assumption with an exit code.
 
 ---
 
+## 26. What the counters say the book ratios are made of
+
+Until this section the 2.11x and 3.81x were measured and their cause was
+argued. The M4 cannot count, so the counters were read on a Xeon Gold 6148
+(NUMBERS.md, "Counters behind the book ratios"). There the ratios are 1.38x
+and 2.70x. Everything below is about that machine. It is the only one where
+the cause is counted rather than argued.
+
+Per book operation, against FlatBook:
+
+| | AvlBook | MapBook |
+|---|---|---|
+| extra cycles | +54 | +243 |
+| extra instructions | +69 | +202 |
+| extra branch misses | +0.25 | +1.72 |
+| extra L1d misses | +0.23 | +1.42 |
+| extra LLC misses | +0.002 | -0.001 |
+| IPC | 2.30 -> 2.02 | 2.30 -> 1.37 |
+
+**It is not DRAM and it is not the TLB.** LLC misses are 0.49 per operation for
+all three books, identical to the third decimal, and dTLB misses are zero to
+four places. At QQQ's size (peak 7,679 live orders, 2,137 levels) every
+structure stays inside the 27.5 MiB L3, so no book goes to memory more than
+another. The 0.49 that all three pay looks like the feed itself, which is new
+memory for every message whatever the book does with it.
+
+**What MapBook pays for is work and mispredicts.** It runs 62% more
+instructions, mispredicts 2.4 times as many branches, and misses L1 1.9 times as
+often. Those misses are served by L2 and L3, since LLC misses do not move. The
+loads are dependent, node after node in the tree and then the list, so they do
+not overlap, and IPC falls from 2.30 to 1.37. The ladder replaces the whole
+walk with one indexed load and a bit scan, which is the instruction count and
+the branch count together.
+
+**AvlBook isolates the ladder, and the ladder is cheap to lose here.** AvlBook
+differs from FlatBook only in price-to-level, and on this core that costs +69
+instructions and a quarter of a mispredict per operation. A balanced tree over
+2,137 levels is eleven to sixteen nodes deep, and the walk costs only a quarter
+of an extra L1 miss per operation. The M4's 2.11x for the same
+change says its core punishes the tree walk more. Without counters there, that
+is a reading of the M4 figure, not a measured fact.
+
+**One earlier claim gets weaker.** Section 24 credits the 32-byte record with
+"a third fewer cache lines and TLB entries for the same live set". With dTLB
+misses at zero for every book, the TLB half does not apply at this symbol's
+size on this machine. The multiply half (48 is not a power of two) is untouched.
+
+---
+
 ## Open, to be settled by measurement
 
 These are recorded now so that the decision is visibly made by data and not by

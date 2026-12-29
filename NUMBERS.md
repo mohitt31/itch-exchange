@@ -51,10 +51,23 @@ sysctl -n machdep.cpu.brand_string hw.ncpu hw.perflevel0.physicalcpu hw.perfleve
              hw.l1dcachesize hw.l2cachesize hw.memsize
 ```
 
-### Linux box (secondary)
+### Xeon (secondary, for the counters)
 
-Not yet used. Fine-grained p50 latency and PMU counters are scheduled here; see
-"Not measured" below.
+| | |
+|---|---|
+| CPU | Intel Xeon Gold 6148 @ 2.40 GHz (Skylake-SP), 2 x 20 cores, no SMT |
+| Where | one whole node of PARAM Shakti (IIT Kharagpur), exclusive to the job |
+| OS | CentOS 7.6, kernel 3.10.0-957, x86-64 |
+| Compiler | GCC 13.4.0 (conda-forge), `release` preset, so `-march=native` |
+| RAM | 192 GB, two NUMA nodes |
+| Cache line | 64 B |
+| L2 / L3 | 1 MiB per core / 27.5 MiB per socket |
+| Governor | `performance`, turbo on |
+| Isolation | **none**: no `isolcpus`, no `nohz_full`. Pinned with `taskset -c 10` |
+| `perf_event_paranoid` | 2, so user-space counters only |
+
+A different machine from the M4, not a replacement for it. Every M4 figure in
+this file stays an M4 figure.
 
 ---
 
@@ -627,8 +640,7 @@ Two measurements this machine cannot produce, packaged as one command so they
 are a matter of access rather than of work:
 
 1. **Counters** behind the 2.11x and 3.81x ratios. Those ratios are measured;
-   the mechanism is currently reasoned, not counted. This is the one place the
-   project claims more than it has shown.
+   the mechanism was reasoned, not counted, until the Xeon run below counted it.
 2. **p99 and p99.9** on an isolated core.
 
 The script reports whether `isolcpus` and `nohz_full` are actually in effect
@@ -640,18 +652,79 @@ something it should not.
 CI already builds and tests all four configurations on ubuntu-latest x86-64, so
 the code is known to work there; only the measurements are outstanding.
 
+## Counters behind the book ratios, on the Xeon
+
+Measured 2026-12-29, commit b37648a, on the Xeon above:
+
+```
+tools/linux_counters.sh data/01302019.NASDAQ_ITCH50.gz QQQ 10
+```
+
+Each implementation alone in its own process (`--only X --counters --runs 7`),
+counters enabled only around the timed loop, per book operation:
+
+| | FlatBook | AvlBook | MapBook |
+|---|---|---|---|
+| median ops/s | 21,650,372 | 15,729,759 | 8,017,326 |
+| ns/op | 46.2 | 63.6 | 124.7 |
+| vs FlatBook | 1.00x | **1.38x** | **2.70x** |
+| cycles | 142.7 | 196.5 | 385.8 |
+| instructions | 327.5 | 396.7 | 529.1 |
+| IPC | 2.30 | 2.02 | 1.37 |
+| branch misses | 1.19 | 1.44 | 2.91 |
+| L1d load misses | 1.61 | 1.84 | 3.03 |
+| LLC misses | 0.488 | 0.490 | 0.487 |
+| dTLB load misses | 0.0001 | 0.0001 | 0.0000 |
+
+Slowest and fastest rounds are within 0.2% of each other for all three. No
+event was multiplexed. Book digest `a0ed37f623c3aa3f` from all three.
+
+The ratios are smaller than the M4's 2.11x and 3.81x. Same code, same input,
+different core; DESIGN.md section 26 reads the counters. Interleaved in one
+process the absolutes here match the isolated ones (FlatBook 21.62M against
+21.65M). On the M4 they came out about half, so the cache-eviction effect
+described under "Why isolated and not interleaved" is an M4 observation.
+
+On the same machine, for comparison against the M4 tables above (not a
+replacement for them):
+
+| | M4 | Xeon |
+|---|---|---|
+| parse, frame only | 464,147,664 msg/s | 221,610,846 msg/s (6.83 GB/s) |
+| parse, frame + decode | 218,675,589 msg/s | 97,366,148 msg/s (3.00 GB/s) |
+| pool against new+delete, 65,536 live | see Order pool | 17.52 against 54.49 ns/cycle, 3.11x |
+| matching engine, 0% / 60% aggressive | see Matching engine | 9.43M / 7.97M orders/s |
+
+Deterministic replay on the Xeon: digest `6344a2790a894bc5`, the same as the
+M4, 10 runs identical. `bench/reproduce.sh` exits 0 there, with all four test
+configurations at 12/12.
+
+### The tail on that machine was not a measurement
+
+The first Xeon run printed a p50 of 724 ms for the empty harness loop. The
+bench clock on Linux was `CLOCK_MONOTONIC_RAW`, which the x86 vDSO only
+supports from kernel 5.3. On kernel 3.10 every read was a syscall at 540 ns,
+against a schedule period of 246 ns, so the loop was behind from its first
+operation. Fixed in `bench/bench_support.hpp`: Linux now reads
+`CLOCK_MONOTONIC`, which costs 19.85 ns on the same machine, and `bench_book`
+refuses a rate faster than a quarter of what the clock can read. After the fix,
+on a shared node of the same cluster, the empty loop's p50 is 27 ns. That run
+had no isolation and is a check of the harness only. Nothing from it is quoted.
+
 ## Not measured yet
 
 Listed so that their absence is explicit rather than quiet.
 
 - Book update p99 and p99.9. Measured here but **scheduler-dominated and not
-  quotable**; see above. **Linux box**, with `isolcpus` and `nohz_full`.
-- Cache-miss, branch-miss and TLB counters explaining the **2.11x and 3.81x**
-  ratios. The ratios are measured; the mechanism behind them is currently
-  reasoned, not counted. **Linux box** -- `tools/linux_counters.sh` runs it.
+  quotable**; see above. **Linux box**, with `isolcpus` and `nohz_full`. The
+  Xeon had no isolation, so it did not close this.
 
 That is the whole list. Everything else this file once deferred has since been
 measured:
+
+- ~~Counters behind the book ratios~~ -- counted on the Xeon, see "Counters
+  behind the book ratios". The M4 still cannot count; the Xeon's ratios are
+  its own.
 
 - ~~Matching engine throughput~~ -- measured, see above, reported against the
   fill count at four aggression levels.
