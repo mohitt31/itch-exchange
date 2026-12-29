@@ -711,13 +711,61 @@ refuses a rate faster than a quarter of what the clock can read. After the fix,
 on a shared node of the same cluster, the empty loop's p50 is 27 ns. That run
 had no isolation and is a check of the harness only. Nothing from it is quoted.
 
+### Tail latency on an exclusive Xeon node
+
+Measured 2026-12-30, commit e63469f, on the Xeon above (node cn236). The whole
+node belonged to the job, so no other user ran on it, but there is still no
+`isolcpus` or `nohz_full` (they need root). So the interference was measured
+first, not assumed away:
+
+```
+gcc -O2 -o jitter tools/jitter_probe.c && taskset -c 39 ./jitter 60 1000
+```
+
+| core | interruptions above 1 us | time lost | largest |
+|---|---|---|---|
+| 0, 10, 20, 30, 39 (30 s each) | 1,000 per second on every core | 0.19% to 0.20% | 8.1 us to 181 us |
+| 39, 60 s, after the runs below | 1,000.1 per second | 0.20% | 12.8 us |
+
+That is the 1 kHz scheduler tick, 1 to 5 us each time, the same on every core.
+Core 39 was picked by the fewest interruptions, which turned out to separate
+nothing, since all five were within 0.3% of each other. Then three separate
+processes, each pinned to core 39 with memory on its own NUMA node:
+
+```
+numactl --physcpubind=39 --membind=1 ./build/release/bench/bench_book --symbol QQQ --runs 7 data/01302019.NASDAQ_ITCH50.gz
+```
+
+Open loop at 3.97M ops/s (50% of the slowest book's saturation), nanoseconds,
+one row per process run:
+
+| | p50 | p99 | p99.9 | p99.99 |
+|---|---|---|---|---|
+| harness floor | 27 / 27 / 27 | **94 / 94 / 94** | 1,191 / 1,269 / 1,153 | 2,599 / 3,155 / 2,246 |
+| FlatBook | 109 / 109 / 109 | **215 / 215 / 214** | 1,804 / 1,761 / 1,704 | 3,601 / 3,834 / 3,298 |
+| AvlBook | 122 / 122 / 122 | **374 / 375 / 372** | 1,831 / 1,978 / 1,875 | 3,332 / 4,282 / 3,423 |
+| MapBook | 180 / 176 / 180 | **582 / 536 / 570** | 2,295 / 2,250 / 2,327 | 4,245 / 4,274 / 4,613 |
+
+**p50 and p99 are quotable on this machine, with this label.** They repeat
+across processes to within 1% (MapBook's p99 to within 8%). The tick cannot
+reach them: it takes 0.2% of the time, and at 252 ns per scheduled operation
+a 1.5 us tick makes about six operations late, so roughly 0.15% of operations
+are touched. That is fewer than the 1% that p99 sits above. On the M4 the same
+p99 ranged from 168 ns to 5.5 ms across four runs.
+
+**p99.9 and above are the tick, not the book.** The harness floor, the same
+loop with no book in it, already has a p99.9 of 1.2 us. Every book's p99.9 sits
+0.5 to 1.2 us above that, and no reading of these numbers separates the
+two. They stay unquotable until a machine with `nohz_full` on the measuring core.
+
 ## Not measured yet
 
 Listed so that their absence is explicit rather than quiet.
 
-- Book update p99 and p99.9. Measured here but **scheduler-dominated and not
-  quotable**; see above. **Linux box**, with `isolcpus` and `nohz_full`. The
-  Xeon had no isolation, so it did not close this.
+- Book update p99.9 and above. On the M4 even p99 was scheduler-dominated. On
+  an exclusive Xeon node p99 is now measured and repeatable (see "Tail latency
+  on an exclusive Xeon node"), but p99.9 is set by the 1 kHz scheduler tick.
+  **Linux box** with `nohz_full` on the measuring core.
 
 That is the whole list. Everything else this file once deferred has since been
 measured:
