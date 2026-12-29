@@ -23,7 +23,13 @@ class WireBuilder {
 public:
     // Appends a framed message of the given type, body zero filled, and returns
     // the offset of its body so the caller can write fields into it.
-    std::size_t begin(char type) {
+    //
+    // Not inlined: GCC 15 at -O3 follows three inlined begin() calls, knows the
+    // buffer is exactly 59 bytes, and then reports the insert's zero fill of the
+    // reallocated buffer as a write past those 59 (-Warray-bounds, an error under
+    // -Werror). Out of line it never sees the concrete size. Test-only code, so
+    // the call costs nothing that matters.
+    [[gnu::noinline]] std::size_t begin(char type) {
         const std::size_t len = itch::wire::message_length(type);
         ITCH_ASSERT_MSG(len > 0, "cannot build a message of an unknown type");
         const std::size_t at = buf_.size();
